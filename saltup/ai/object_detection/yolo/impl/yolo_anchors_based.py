@@ -1,11 +1,10 @@
 import numpy as np
-from typing import Union, Any, List, Tuple
-import time
+from typing import Callable, Union, Any, List, Tuple
 import cv2
 
-from saltup.ai.object_detection.yolo.yolo import BaseYolo, YoloType, YoloOutput
+from saltup.ai.object_detection.yolo.yolo import BaseYolo, YoloType
 from saltup.ai.object_detection.utils.anchor_based_model import (
-    postprocess_decode, postprocess_filter_boxes, tiny_anchors_based_nms
+    postprocess_decode, tiny_anchors_based_nms
 )
 from saltup.ai.object_detection.utils.bbox import BBox, BBoxFormat
 from saltup.utils.data.image.image_utils import  ColorMode ,ImageFormat
@@ -24,8 +23,9 @@ class YoloAnchorsBased(BaseYolo):
         model: NeuralNetworkModel,
         number_class: int,
         anchors: np.ndarray,
-        max_output_boxes: int = 10
-    ):
+        max_output_boxes: int = 10,
+        class_agnostic_nms: bool = False,
+    ) -> None:
         """
         Initialize the AnchorsBased YOLO model.
 
@@ -33,11 +33,16 @@ class YoloAnchorsBased(BaseYolo):
         :param model_path: Path to the model file.
         :param anchors: A numpy array of anchor boxes with shape (N, 2), where N is the number of anchors.
                        Each anchor is represented as (width, height).
+        :param max_output_boxes: Maximum number of boxes kept by NMS (per class, or in total when class-agnostic).
+        :param class_agnostic_nms: If False (default), NMS runs per class: overlapping boxes of
+                                   different classes are all kept. If True, NMS runs once over
+                                   all classes and keeps only the highest-scoring box.
         """
         super().__init__(YoloType.ANCHORS_BASED, model, number_class)  # Initialize the BaseYolo class
         self.anchors = anchors  # Store the anchor boxes
         self.num_anchors = anchors.shape[0]  # Number of anchor boxes
         self.max_output_boxes = max_output_boxes
+        self.class_agnostic_nms = class_agnostic_nms
 
     def get_input_info(self) -> Tuple[tuple, ColorMode, ImageFormat]:
         input_shape = self._model_input_shape[1:]
@@ -52,9 +57,9 @@ class YoloAnchorsBased(BaseYolo):
         image: Union[np.ndarray, Image],
         target_height: int,
         target_width: int,
-        normalize_method: callable = lambda x: x.astype(np.float32) / 255.0,
+        normalize_method: Callable[[np.ndarray], np.ndarray] = lambda x: x.astype(np.float32) / 255.0,
         apply_padding: bool = True,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> np.ndarray:
         """Process image for anchor-based object detection.
 
@@ -102,8 +107,7 @@ class YoloAnchorsBased(BaseYolo):
             height = image.get_height()
             width = image.get_width()
         else:
-            height = image.shape[1]
-            width = image.shape[0]
+            height, width = np.shape(image)[:2]
 
         # Handle square padding if needed
         if target_height == target_width and apply_padding:
@@ -135,11 +139,11 @@ class YoloAnchorsBased(BaseYolo):
 
     def postprocess(
         self,
-        raw_output: np.ndarray,
+        raw_output: Union[np.ndarray, List[np.ndarray]],
         image_height: int,
         image_width: int,
         confidence_thr: float = 0.5,
-        iou_threshold: float = 0.5
+        iou_threshold: float = 0.5,
     ) -> List[Tuple[BBox, int, float]]:
         """postprocess output from AnchorsBased YOLO model
 
@@ -169,7 +173,8 @@ class YoloAnchorsBased(BaseYolo):
             max_boxes=self.max_output_boxes,
             score_threshold=confidence_thr,
             iou_threshold=iou_threshold,
-            classes_ids=list(range(0, self._number_class))
+            classes_ids=list(range(0, self._number_class)),
+            class_agnostic=self.class_agnostic_nms,
         )
 
         result = []

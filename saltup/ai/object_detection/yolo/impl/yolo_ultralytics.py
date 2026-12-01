@@ -1,6 +1,6 @@
 import numpy as np
 import cv2
-from typing import Optional, Union, Dict, Any, List, Tuple
+from typing import Callable, Optional, Union, Any, List, Tuple
 
 from saltup.ai.object_detection.utils.bbox import BBox, BBoxFormat, nms
 from saltup.utils.data.image.image_utils import  Image, ColorMode ,ImageFormat
@@ -13,17 +13,24 @@ class YoloUltralytics(BaseYolo):
     """
     def __init__(
         self,
-        model:NeuralNetworkModel,  
-        number_class: int
-    ):
+        model: NeuralNetworkModel,
+        number_class: int,
+        class_agnostic_nms: bool = False,
+    ) -> None:
         """
         Initialize the Ultralytics YOLO model.
 
         :param yolot: Type of YOLO model (e.g., YoloType.YOLOv3, YoloType.YOLOv4).
         :param model_path: Path to the model file.
         :param number_class: The number of classes in the model.
+        :param class_agnostic_nms: If False (default, same as the Ultralytics library with
+                                   agnostic=False), NMS runs per class: overlapping boxes of
+                                   different classes are all kept. If True, NMS runs once over
+                                   all classes and keeps only the highest-scoring box (saltup's
+                                   behaviour before this parameter existed).
         """
         super().__init__(YoloType.ULTRALYTICS, model, number_class)  # Initialize the BaseYolo class
+        self.class_agnostic_nms = class_agnostic_nms
     
     def get_input_info(self) -> Tuple[tuple, ColorMode, ImageFormat]:
         input_shape = self._model_input_shape[1:]  # Rimuove il batch size
@@ -35,15 +42,15 @@ class YoloUltralytics(BaseYolo):
         
     @staticmethod    
     def letterbox(
-            img: np.ndarray,
-            target_shape: Tuple[int, int], 
-            shape_override: Optional[Tuple[int, int]] = None,
-            auto: bool = False,
-            scale_fill: bool = False,
-            scale_up: bool = True,
-            center: bool = False,
-            stride: int = 32
-        ) -> Tuple[np.ndarray, Dict]:
+        img: np.ndarray,
+        target_shape: Tuple[int, int],
+        shape_override: Optional[Tuple[int, int]] = None,
+        auto: bool = False,
+        scale_fill: bool = False,
+        scale_up: bool = True,
+        center: bool = False,
+        stride: int = 32,
+    ) -> np.ndarray:
         """Resize image to target shape and adds padding if needed while preserving aspect ratio.
 
         Args:
@@ -57,9 +64,7 @@ class YoloUltralytics(BaseYolo):
             stride: Stride of the model (e.g., 32 for YOLOv5).
 
         Returns:
-            Tuple containing:
-                - Processed image array
-                - Dict with transformation parameters (ratio, padding)
+            Processed (resized and padded) image array.
         """
         shape = img.shape[:2]  # Current shape [height, width]
         new_shape = shape_override or target_shape
@@ -102,11 +107,11 @@ class YoloUltralytics(BaseYolo):
     @staticmethod
     def preprocess(
         image: Image,
-        target_height:int, 
-        target_width:int,        
-        normalize_method: callable = lambda x: x.astype(np.float32) / 255.0,
+        target_height: int,
+        target_width: int,
+        normalize_method: Callable[[np.ndarray], np.ndarray] = lambda x: x.astype(np.float32) / 255.0,
         apply_padding: bool = True,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> np.ndarray:
         """
         Execute complete preprocessing pipeline.
@@ -170,18 +175,18 @@ class YoloUltralytics(BaseYolo):
         #         self.__dict__.update(original_params)
 
     def postprocess(
-        self, 
-        raw_output: np.ndarray,
-        image_height:int, 
-        image_width:int, 
-        confidence_thr:float=0.5, 
-        iou_threshold:float=0.5
+        self,
+        raw_output: Union[np.ndarray, List[np.ndarray]],
+        image_height: int,
+        image_width: int,
+        confidence_thr: float = 0.5,
+        iou_threshold: float = 0.5,
     ) -> List[Tuple[BBox, int, float]]:
         """
         Postprocess the output from the Ultralytics-yolo model.
 
         Args:
-            raw_output (np.ndarray): output matrix of the model
+            raw_output (np.ndarray | List[np.ndarray]): output matrix of the model, or the list of model outputs
             image_height (int): input height of the current inferenced image
             image_width (int): input width of the current inferenced image
             confidence_thr (float): the threshold of the confidence score
@@ -190,8 +195,8 @@ class YoloUltralytics(BaseYolo):
         Returns:
             List[Tuple[BBox, int, float]]: List of predicted bounding boxes in the image with their respective score and class_id.
         """
-        raw_output = raw_output[0].astype(float)
-        raw_output = raw_output.transpose()
+        # First output (list) or first batch item (array), one row per candidate
+        predictions = np.asarray(raw_output[0], dtype=float).transpose()
 
         boxes = []
         probs = []
@@ -199,7 +204,7 @@ class YoloUltralytics(BaseYolo):
         x_factor = image_width / self._input_model_width
         y_factor = image_height / self._input_model_height
         
-        for row in raw_output:
+        for row in predictions:
             prob = row[4:].max()
             if prob < confidence_thr:  # Use the confidence threshold set in the class
                 continue
@@ -225,7 +230,10 @@ class YoloUltralytics(BaseYolo):
             probs.append(prob)
             class_ids.append(class_id)
                         
-        selected_boxes = nms(boxes, probs, iou_threshold)
+        selected_boxes = nms(
+            boxes, probs, iou_threshold,
+            class_ids=None if self.class_agnostic_nms else class_ids,
+        )
         selected_indices = [boxes.index(box) for box in selected_boxes]
         selected_scores = [probs[indices] for indices in selected_indices]
         selected_class_ids = [class_ids[indices] for indices in selected_indices]

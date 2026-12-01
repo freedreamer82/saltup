@@ -1,6 +1,6 @@
 import numpy as np
 import cv2
-from typing import Union, Any, List, Tuple
+from typing import Callable, Union, Any, List, Tuple
 
 from saltup.ai.object_detection.utils.bbox import BBox, BBoxFormat, nms
 from saltup.utils.data.image.image_utils import  Image, ColorMode ,ImageFormat
@@ -14,16 +14,23 @@ class YoloDamo(BaseYolo):
     def __init__(
         self,
         model: NeuralNetworkModel,
-        number_class: int
-        ):
+        number_class: int,
+        class_agnostic_nms: bool = False,
+    ) -> None:
         """
         Initialize the Damo YOLO model.
 
         :param yolot: Type of YOLO model (e.g., YoloType.YOLOv3, YoloType.YOLOv4).
         :param model_path: Path to the model file.
         :param number_class: The number of classes in the model.
+        :param class_agnostic_nms: If False (default, same as DAMO-YOLO, which uses
+                                   batched_nms in its postprocess), NMS runs per class: overlapping boxes of
+                                   different classes are all kept. If True, NMS runs once over
+                                   all classes and keeps only the highest-scoring box (saltup's
+                                   behaviour before this parameter existed).
         """
         super().__init__(YoloType.DAMO, model, number_class)  # Initialize the BaseYolo class
+        self.class_agnostic_nms = class_agnostic_nms
     
     def get_input_info(self) -> Tuple[tuple, ColorMode, ImageFormat]:
         input_shape = self._model_input_shape[1:]  # Rimuove il batch size
@@ -36,11 +43,11 @@ class YoloDamo(BaseYolo):
     @staticmethod
     def preprocess(
         image: Union[np.ndarray, Image],
-        target_height:int, 
-        target_width:int,        
-        normalize_method: callable = lambda x: x.astype(np.float32) / 255.0,
+        target_height: int,
+        target_width: int,
+        normalize_method: Callable[[np.ndarray], np.ndarray] = lambda x: x.astype(np.float32) / 255.0,
         apply_padding: bool = True,
-        **kwargs: Any
+        **kwargs: Any,
     ) -> np.ndarray:
         """Process input image according to DAMO model requirements.
 
@@ -81,12 +88,14 @@ class YoloDamo(BaseYolo):
         image_data = np.expand_dims(image_data, axis=0).astype(np.float32)
         return image_data
 
-    def postprocess(self, 
-                    raw_output: np.ndarray,
-                    image_height:int, 
-                    image_width:int, 
-                    confidence_thr:float=0.5, 
-                    iou_threshold:float=0.5) -> List[Tuple[BBox, int, float]]:
+    def postprocess(
+        self,
+        raw_output: Union[np.ndarray, List[np.ndarray]],
+        image_height: int,
+        image_width: int,
+        confidence_thr: float = 0.5,
+        iou_threshold: float = 0.5,
+    ) -> List[Tuple[BBox, int, float]]:
         """
         Postprocess the output from the damo-yolo model.
         Args:
@@ -140,7 +149,10 @@ class YoloDamo(BaseYolo):
                 probs.append(prob)
                 class_ids.append(class_id) 
                         
-        selected_boxes = nms(boxes, probs, iou_threshold)
+        selected_boxes = nms(
+            boxes, probs, iou_threshold,
+            class_ids=None if self.class_agnostic_nms else class_ids,
+        )
         selected_indices = [boxes.index(box) for box in selected_boxes]
         selected_scores = [probs[indices] for indices in selected_indices]
         selected_class_ids = [class_ids[indices] for indices in selected_indices]
